@@ -661,9 +661,13 @@ function placeChartEndpointLabel(point,width,height,geometry,occupied=[]) {
 }
 
 function chartMedianLabelSVG(metric,value,medianY,labelY,mode,index,geometry,visibleLabel=null,accessibleLabel=null) {
-  const text=visibleLabel||compactDuration(value), width=Math.max(38,text.length*6+8), height=18;
+  const text=visibleLabel||compactDuration(value);
+  const gutter=mode==='gutter',width=gutter?text.length*7.5+14:Math.max(38,text.length*6+8),height=gutter?24:18;
   let boxX,leader='';
-  if (mode==='over-time') {
+  if (mode==='gutter') {
+    boxX=geometry.right+12;
+    leader='<line class="chart-median-leader" x1="'+(geometry.right+3)+'" x2="'+boxX+'" y1="'+medianY+'" y2="'+labelY+'"/>';
+  } else if (mode==='over-time') {
     boxX=geometry.right-width-2;
     const lineX=boxX-5;
     leader='<line class="chart-median-leader" x1="'+(lineX-4)+'" x2="'+(lineX+2)+'" y1="'+medianY+'" y2="'+medianY+'"/>';
@@ -676,7 +680,7 @@ function chartMedianLabelSVG(metric,value,medianY,labelY,mode,index,geometry,vis
   }
   const fullLabel=accessibleLabel||CHART_SERIES[metric].label+' median: '+spokenDuration(value), cls=chartSeriesClass(metric);
   const accessible=mode==='over-time'?'role="img" aria-label="'+escapeHTML(fullLabel)+'"':'aria-hidden="true"';
-  return '<g class="chart-median-label '+cls+'" data-metric="'+metric+'" data-median-y="'+medianY+'" data-label-y="'+labelY+'" '+accessible+'>'+leader+'<rect x="'+boxX+'" y="'+(labelY-height/2)+'" width="'+width+'" height="'+height+'" rx="4"/><text x="'+(boxX+4)+'" y="'+(labelY+3.5)+'">'+escapeHTML(text)+'</text></g>';
+  return '<g class="chart-median-label '+cls+'" data-metric="'+metric+'" data-median-y="'+medianY+'" data-label-y="'+labelY+'" '+accessible+'>'+leader+'<rect x="'+boxX+'" y="'+(labelY-height/2)+'" width="'+width+'" height="'+height+'" rx="4"/><text x="'+(boxX+(gutter?7:4))+'" y="'+(labelY+(gutter?4:3.5))+'">'+escapeHTML(text)+'</text></g>';
 }
 
 function chartSeriesClass(metric) {return `chart-series-${metric.replaceAll(' ','-')}`;}
@@ -704,13 +708,13 @@ function accidentRateObservations(events,startTime,now=new Date()) {
   return [...changes].sort((a,b)=>a-b).map(completedAt=>({metric:'accident-rate',completedAt,datetime:localDatetime(new Date(completedAt)),rate:accidentRate(events,new Date(completedAt),168)}));
 }
 
-function renderTimingChart(events,now=new Date()) {
+function renderTimingChart(events,now=new Date(),carouselOrdered=false) {
   const all=timingObservations(events);
-  const durationMetrics=Object.keys(CHART_SERIES).filter(metric=>metric!=='accident-rate'&&timingMetrics.has(CHART_SERIES[metric].filterMetric||metric));
+  const durationMetrics=carouselOrdered?['wee','poo']:Object.keys(CHART_SERIES).filter(metric=>metric!=='accident-rate'&&timingMetrics.has(CHART_SERIES[metric].filterMetric||metric));
   const durationSeries=durationMetrics.map(metric=>({metric,items:all[metric]}));
   const durationItems=durationSeries.flatMap(row=>row.items);
   const rateEnabled=timingView==='over-time'&&timingMetrics.has('wee-accident');
-  const openGap=timingMetrics.has('wee-accident')?currentWeeAccidentGap(events,now):null;
+  const openGap=!carouselOrdered&&timingMetrics.has('wee-accident')?currentWeeAccidentGap(events,now):null;
   const completedAccidentGaps=all['wee-accident'];
   const showOpenGap=Boolean(openGap)&&(timingView!=='ordered'||completedAccidentGaps.length>0);
   const validEvents=events.filter(event=>isActiveEvent(event)&&event.demo!==true&&isToiletingEvent(event)).map(event=>Date.parse(event.datetime)).filter(time=>Number.isFinite(time)&&time<=now.getTime());
@@ -728,7 +732,9 @@ function renderTimingChart(events,now=new Date()) {
   if (!durationItems.length&&!rateItems.length&&!showOpenGap) {target.innerHTML='<p class="empty">Not enough data yet</p>';return;}
 
   const hasDuration=durationItems.length>0||showOpenGap,hasRate=rateItems.length>0,mixedUnits=hasDuration&&hasRate;
-  const W=Math.max(320,target.clientWidth||document.querySelector('main').clientWidth),H=430,left=W<600?54:76,right=mixedUnits?(W<600?50:64):(W<600?12:22),top=24,bottom=58,plotW=W-left-right,plotH=H-top-bottom;
+  const width=target.clientWidth||document.querySelector('main').clientWidth;
+  const geometry=carouselOrdered?trendGeometry(width):null;
+  const W=geometry?.W??Math.max(320,width),H=geometry?.H??430,left=geometry?.L??(W<600?54:76),right=carouselOrdered?80:mixedUnits?(W<600?50:64):(W<600?12:22),top=geometry?.T??24,bottom=geometry?.B??58,plotW=W-left-right,plotH=H-top-bottom;
   const maxMinutes=Math.max(0,...durationItems.map(item=>item.minutes),showOpenGap?openGap.minutes:0),yMax=Math.max(30,maxMinutes*1.1);
   const y=value=>top+plotH*(1-value/yMax);
   const maxRate=Math.max(0,...rateItems.map(item=>item.rate)),rateMax=Math.max(.5,Math.ceil(maxRate));
@@ -737,7 +743,9 @@ function renderTimingChart(events,now=new Date()) {
   const rateY=value=>top+plotH*(1-value/rateMax);
   const trendData=durationSeries.map(row=>({metric:row.metric,items:row.items,values:timingView==='over-time'?trailingMedianObservations(row.items,null,row.metric==='wee-accident'?5:null):[]}));
   const medianData=trendData.map(row=>({metric:row.metric,value:timingView==='over-time'&&row.metric==='wee-accident'?row.values.at(-1)?.median??null:median(row.items.map(item=>item.minutes))})).filter(row=>row.value!==null).map(row=>({...row,y:y(row.value)}));
-  const medianPositions=resolveMedianLabelPositions(medianData,top+10,top+plotH-10);
+  const medianPositions=carouselOrdered
+    ?resolveMedianLabelPositions(medianData,top+12,top+plotH-12,28)
+    :resolveMedianLabelPositions(medianData,top+10,top+plotH-10);
   const chartRangeItems=showOpenGap?[...items,...validEvents.map(completedAt=>({completedAt})),openGap]:items;
   const minTime=Math.min(...chartRangeItems.map(item=>item.completedAt)), maxTime=Math.max(...chartRangeItems.map(item=>item.completedAt)), sameTime=minTime===maxTime;
   const xMin=timingView==='ordered'?0:(sameTime?minTime-12*3600000:minTime), xMax=timingView==='ordered'?100:(sameTime?maxTime+12*3600000:maxTime);
@@ -745,11 +753,11 @@ function renderTimingChart(events,now=new Date()) {
   const yTicks=hasDuration?(maxMinutes<=1440?[30,60,120,240,360,480,720,960,1200,1440].filter(value=>value<maxMinutes):durationAxisTicks(maxMinutes,W<600?3:5)):[];
   if (hasDuration&&maxMinutes>0&&!yTicks.length)yTicks.push(Math.round(maxMinutes/2));
   const rateTicks=hasRate?[0,rateMax/2,rateMax]:[];
-  const grid=hasDuration?yTicks.map(value=>`<line class="chart-grid" x1="${left}" x2="${W-right}" y1="${y(value)}" y2="${y(value)}"/><text class="chart-axis-label y-axis-label" x="${left-10}" y="${y(value)+4}" text-anchor="end">${compactDuration(value).replace(/ 0h$| 00m$/,'')}</text>`).join(''):rateTicks.map(value=>`<line class="chart-grid" x1="${left}" x2="${W-right}" y1="${rateY(value)}" y2="${rateY(value)}"/><text class="chart-axis-label y-axis-label" x="${left-10}" y="${rateY(value)+4}" text-anchor="end">${value.toFixed(1)}</text>`).join('');
+  const grid=carouselOrdered?[0,.25,.5,.75,1].map(fraction=>trendGrid(left,W-right,y(yMax*fraction),compactDuration(yMax*fraction))).join(''):hasDuration?yTicks.map(value=>`<line class="chart-grid" x1="${left}" x2="${W-right}" y1="${y(value)}" y2="${y(value)}"/><text class="chart-axis-label y-axis-label" x="${left-10}" y="${y(value)+4}" text-anchor="end">${compactDuration(value).replace(/ 0h$| 00m$/,'')}</text>`).join(''):rateTicks.map(value=>`<line class="chart-grid" x1="${left}" x2="${W-right}" y1="${rateY(value)}" y2="${rateY(value)}"/><text class="chart-axis-label y-axis-label" x="${left-10}" y="${rateY(value)+4}" text-anchor="end">${value.toFixed(1)}</text>`).join('');
   const tickFractions=W<600?[0,.5,1]:[0,.25,.5,.75,1];
   const xTicks=timingView==='ordered'?tickFractions.map(fraction=>({value:fraction*100,label:`${Math.round(fraction*100)}%`})):
     tickFractions.map(fraction=>{const value=xMin+(xMax-xMin)*fraction,date=new Date(value),label=date.toLocaleDateString('en-GB',{day:'numeric',month:'short'}),sameDay=new Date(minTime).toDateString()===new Date(maxTime).toDateString();return {value,label:sameDay?`${localTime(date)}`:label};});
-  const xAxis=xTicks.map(tick=>`<line class="chart-tick" x1="${x(tick.value)}" x2="${x(tick.value)}" y1="${top+plotH}" y2="${top+plotH+5}"/><text class="chart-axis-label" x="${x(tick.value)}" y="${top+plotH+21}" text-anchor="middle">${escapeHTML(tick.label)}</text>`).join('');
+  const xAxis=xTicks.map(tick=>carouselOrdered?trendBottomLabel(x(tick.value),H,tick.label,tick.value===0?'start':tick.value===100?'end':'middle'):`<line class="chart-tick" x1="${x(tick.value)}" x2="${x(tick.value)}" y1="${top+plotH}" y2="${top+plotH+5}"/><text class="chart-axis-label" x="${x(tick.value)}" y="${top+plotH+21}" text-anchor="middle">${escapeHTML(tick.label)}</text>`).join('');
   const axisTitle=timingView==='ordered'?'Position in each metric’s duration distribution':'Completed at';
   const chartParts=[],medianLabelParts=[];
   for (const row of series) {
@@ -765,7 +773,7 @@ function renderTimingChart(events,now=new Date()) {
       // Keep the moving-median point clear below its label. Base this on the
       // actual point, not the collision-resolved position of other labels.
       const labelY=trendLabel?Math.max(top+10,overallMedian.y-30):overallMedian.labelY;
-      medianLabelParts.push(chartMedianLabelSVG(row.metric,overallMedian.value,overallMedian.y,labelY,timingView,medianLabelParts.length,{left,right:W-right,center:x(50)},trendLabel,trendAria));
+      medianLabelParts.push(chartMedianLabelSVG(row.metric,overallMedian.value,overallMedian.y,labelY,carouselOrdered?'gutter':timingView,medianLabelParts.length,{left,right:W-right,center:x(50)},trendLabel,trendAria));
     }
     if (timingView==='over-time') {
       const medians=trendData.find(trend=>trend.metric===row.metric).values.map((trend,index)=>({...positioned[index],median:trend.median}));
@@ -824,7 +832,8 @@ function renderTimingChart(events,now=new Date()) {
   const ticksY=`<line class="chart-axis" x1="${left}" x2="${left}" y1="${top}" y2="${top+plotH}"/><line class="chart-axis" x1="${left}" x2="${W-right}" y1="${top+plotH}" y2="${top+plotH}"/>${mixedUnits?`<line class="chart-accident-axis" x1="${W-right}" x2="${W-right}" y1="${top}" y2="${top+plotH}"/>${rateTicks.map(value=>`<line class="chart-accident-tick" x1="${W-right-4}" x2="${W-right}" y1="${rateY(value)}" y2="${rateY(value)}"/><text class="chart-axis-label chart-accident-axis-label" x="${W-right+6}" y="${rateY(value)+4}">${value.toFixed(1)}</text>`).join('')}<text class="chart-axis-title chart-accident-axis-title" x="${W-10}" y="${top+plotH/2}" text-anchor="middle" transform="rotate(90 ${W-10} ${top+plotH/2})">Accidents / 24h · higher worse</text>`:''}${hasRate&&!hasDuration?`<text class="chart-axis-title chart-rate-left-title" x="14" y="${top+plotH/2}" text-anchor="middle" transform="rotate(-90 14 ${top+plotH/2})">Accidents / 24h · higher worse</text>`:''}`;
   const hasQualifiedDistribution=series.some(row=>row.items.length>=MIN_SAMPLES);
   const orderedIqrBand=timingView==='ordered'&&hasQualifiedDistribution?`<rect class="chart-iqr-band" x="${x(25)}" y="${top}" width="${x(75)-x(25)}" height="${plotH}" aria-hidden="true"/>`:'';
-  target.innerHTML=`<svg class="timing-svg" viewBox="0 0 ${W} ${H}" role="group" aria-label="${timingView==='ordered'?'Ordered timing observations and distributions':hasRate?'Timing observations and recent accident rate over time':'Timing observations over time'}" data-left-max="${hasDuration?yMax:rateMax}"${hasRate?` data-rate-max="${rateMax}"`:''}><g>${orderedIqrBand}${grid}${ticksY}${xAxis}<text class="chart-axis-title" x="${left+plotW/2}" y="${H-8}" text-anchor="middle">${axisTitle}</text>${chartParts.join('')}</g></svg>`;
+  const axes=carouselOrdered?xAxis:`${ticksY}${xAxis}<text class="chart-axis-title" x="${left+plotW/2}" y="${H-8}" text-anchor="middle">${axisTitle}</text>`;
+  target.innerHTML=`<svg class="${carouselOrdered?'trend-svg timing-svg':'timing-svg'}" viewBox="0 0 ${W} ${H}" role="group" aria-label="${timingView==='ordered'?'Ordered timing observations and distributions':hasRate?'Timing observations and recent accident rate over time':'Timing observations over time'}" data-left-max="${hasDuration?yMax:rateMax}"${hasRate?` data-rate-max="${rateMax}"`:''}><g>${orderedIqrBand}${grid}${axes}${chartParts.join('')}</g></svg>`;
 }
 
 function render(now=new Date()) {

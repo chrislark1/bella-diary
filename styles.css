@@ -226,3 +226,18 @@ header .header-tools{grid-column:2;grid-row:1}
 #timeline{max-height:284px;overflow-y:auto;scrollbar-gutter:stable}#timeline>.axis-row{position:sticky;top:0;background:#fffef9;z-index:3}.trend-svg{width:100%;height:auto;display:block}#trend-tabs{margin:12px 0;display:flex;flex-wrap:wrap}#trend-tabs button{flex:1;min-height:44px;padding-inline:8px}#toileting-summary{justify-content:space-between;margin-block:12px}#detailed-slot:empty{display:none}@media(min-width:700px) and (max-height:850px) and (orientation:landscape){#timeline{max-height:238px}}
 
 .trend-legend{display:flex;align-items:center;flex-wrap:wrap;gap:14px;margin:10px 0;font-size:12px}.trend-legend>span{display:inline-flex;align-items:center;gap:5px}.care-today-label{position:absolute;bottom:100%;left:0;font-size:9px;line-height:12px;font-weight:600;color:#91432d;background:#f0f3ea;padding:0 2px;border-radius:2px;white-space:nowrap}
+.ordered-legend{display:none}
+#ordered-slot .ordered-legend{display:flex}
+#ordered-slot :is(.timing-chart-toolbar,.chart-legend,.chart-explanation){display:none}
+#trend-panel .empty{min-height:280px}
+#trend-panel .trend-svg{height:280px}
+#ordered-slot .chart-ordered.chart-series-poo{stroke-dasharray:5 3}
+#ordered-slot .chart-median-label text{fill:var(--ink);font:12px system-ui,sans-serif}
+@media(max-width:480px){
+  #trend-panel .trend-legend{min-height:38px;row-gap:4px;align-content:start}
+  #trend-description{min-height:36px}
+}
+/* Keep iOS Safari from zooming when an entry field receives focus. */
+@media (max-width: 767px), (pointer: coarse) {
+  #editor :is(input, select, textarea) {font-size:16px}
+}
