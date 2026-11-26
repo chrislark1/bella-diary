@@ -24,6 +24,10 @@ function trendDateLabel(date,W) {
   return W<450?new Date(date+'T12:00').toLocaleDateString('en-GB',{day:'numeric',month:'short'}):date;
 }
 
+function trendPoint(x,y,color,detail,marker,className='trend-point') {
+  return `<g class="${className}" transform="translate(${x} ${y})" ${chartPointAttributes(detail,color)}>${marker}</g>`;
+}
+
 // Completed calendar days only: missing logged days count as zero for frequency.
 // Medians keep the diary's minimum of three qualifying observations.
 function toiletBoundaryObservation(events,date) {
@@ -49,7 +53,10 @@ function toiletingTrends(events,now=new Date()) {
     const boundaryObservations=[];
     for(let boundaryDate=new Date(boundaryWindowStart);boundaryDate<=boundary;boundaryDate.setDate(boundaryDate.getDate()+1))boundaryObservations.push(toiletBoundaryObservation(real,localDate(boundaryDate)));
     const morningValues=boundaryObservations.map(o=>o.morning).filter(v=>v!==null),overnightValues=boundaryObservations.map(o=>o.overnight).filter(v=>v!==null);
-    result.push({date,frequency:['wee','poo'].map(type=>days.reduce((n,d)=>n+d.filter(e=>e.type===type).length,0)/7),gaps:['wee','poo'].map(type=>median(obs[type].filter(inWindow).map(o=>o.minutes))),morning:[median(morningValues)],overnight:[median(overnightValues)]});
+    const totals=['wee','poo'].map(type=>days.reduce((n,d)=>n+d.filter(e=>e.type===type).length,0));
+    const gaps=['wee','poo'].map(type=>obs[type].filter(inWindow).map(o=>o.minutes));
+    result.push({date,frequency:totals.map(total=>total/7),gaps:gaps.map(values=>median(values)),morning:[median(morningValues)],overnight:[median(overnightValues)],
+      samples:{frequency:totals,gaps:[...gaps.map(values=>values.length),overnightValues.length],morning:[morningValues.length]}});
   }return result;
 }
 function renderTrends(events=activeEvents(),now=new Date()) {
@@ -87,7 +94,16 @@ function renderTrends(events=activeEvents(),now=new Date()) {
   const endpoints=[];
   for(let series=0;series<seriesCount;series++) {
     const style=trendView==='morning'?{...TREND_SERIES[0],name:'First toilet'}:TREND_SERIES[series];let path='',connected=false,last=null;
-    points.forEach((p,i)=>{const v=valueAt(p,series);if(v===null){connected=false;return;}path+=`${connected?'L':'M'}${x(i)} ${y(v)} `;connected=true;last={x:x(i),y:y(v),value:v,date:p.date,series};svg+=`<g><title>${p.date}: ${style.name} ${format(v)}</title>${trendMarker(series,x(i),y(v))}</g>`;});
+    points.forEach((p,i)=>{
+      const value=valueAt(p,series);
+      if(value===null){connected=false;return;}
+      const xx=x(i),yy=y(value);
+      path+=`${connected?'L':'M'}${xx} ${yy} `;connected=true;
+      last={x:xx,y:yy,value,date:p.date,series};
+      const frequency=trendView==='frequency',count=p.samples[seriesKey][series];
+      const detail=`${style.name} · ${labelText(value)}\n${chartDate(p.date)}\n7-day ${frequency?'mean':'median'} · ${count} ${frequency?'events in window':trendView==='gaps'?'completed observations':'observations'}`;
+      svg+=trendPoint(xx,yy,style.color,detail,trendMarker(series,0,0));
+    });
     svg+=`<path d="${path}" fill="none" stroke="${style.color}" stroke-width="2.5" stroke-dasharray="${style.dash}"/>`;
     if(last)endpoints.push(last);
   }
@@ -98,7 +114,7 @@ function renderTrends(events=activeEvents(),now=new Date()) {
     svg+=`<g class="trend-endpoint" data-series="${style.name}" data-value="${point.value}" role="img" aria-label="${style.name}, latest plotted value ${label}, ${point.date}"><path d="M${point.x+4} ${point.y} H${plotRight+7} L${box.x} ${box.centerY}" fill="none" stroke="${style.color}" stroke-width="1"/><rect x="${box.x}" y="${box.y}" width="${box.width}" height="${height}" rx="4" fill="#fffef9" stroke="${style.color}"/><text x="${box.x+7}" y="${box.centerY+4}" fill="#293c30" font-size="12">${label}</text></g>`;
   }
   for(const i of new Set(W<450?[0,points.length-1]:[0,Math.floor((points.length-1)/2),points.length-1]))svg+=trendBottomLabel(x(i),H,trendDateLabel(points[i].date,W),points.length===1?'middle':i===0?'start':i===points.length-1?'end':'middle');
-  $('trend-plot').innerHTML=`<div class="trend-legend">${Array.from({length:seriesCount},(_,i)=>`<span>${trendSwatch(i)}${trendView==='morning'?'First toilet':trendView==='frequency'?TREND_SERIES[i].name:TREND_SERIES[i].name+' gap'}</span>`).join('')}<span class="muted">${trendView==='frequency'?'events / day':trendView==='morning'?'local clock time':'duration'}</span></div><svg class="trend-svg" data-plot-right="${plotRight}" viewBox="0 0 ${W} ${H}" role="img" aria-label="${descriptions[trendView]}">${svg}</svg>`;
+  $('trend-plot').innerHTML=`<div class="trend-legend">${Array.from({length:seriesCount},(_,i)=>`<span>${trendSwatch(i)}${trendView==='morning'?'First toilet':trendView==='frequency'?TREND_SERIES[i].name:TREND_SERIES[i].name+' gap'}</span>`).join('')}<span class="muted">${trendView==='frequency'?'events / day':trendView==='morning'?'local clock time':'duration'}</span></div><svg class="trend-svg" data-plot-right="${plotRight}" viewBox="0 0 ${W} ${H}" role="group" aria-label="${descriptions[trendView]}">${svg}</svg>`;
 
 }
 function renderAccidentTrend(events,now) {
@@ -127,7 +143,22 @@ function renderAccidentTrend(events,now) {
   if(dates[0]===dates.at(-1))svg+=trendBottomLabel(plotRight,H,trendDateLabel(dates[0],W),'end');
   else dates.forEach((date,i)=>{if(i>0&&i<dates.length-1&&(date===dates[0]||date===dates.at(-1)))return;const fraction=i/(dates.length-1);svg+=trendBottomLabel(L+fraction*plotW,H,trendDateLabel(date,W),i===0?'start':i===dates.length-1?'end':'middle');});
   const ends=[];
-  for(const s of series){let path='';s.items.forEach((item,i)=>{const completedAt=item.item?.completedAt??item.completedAt,xx=x(completedAt),yy=s.y(s.value(item));path+=`${i?'L':'M'}${xx} ${yy} `;svg+=`<circle cx="${xx}" cy="${yy}" r="2.5" fill="${s.color}"/>`;});svg+=`<path d="${path}" fill="none" stroke="${s.color}" stroke-width="2.5" stroke-dasharray="${s.dash}"/>`;const last=s.items.at(-1);if(last)ends.push({...s,x:x(last.item?.completedAt??last.completedAt),y:s.y(s.value(last)),v:s.value(last)});}
+  for(const s of series){
+    let path='';
+    s.items.forEach((item,i)=>{
+      const observation=item.item??item,completedAt=observation.completedAt;
+      const xx=x(completedAt),yy=s.y(s.value(item));
+      path+=`${i?'L':'M'}${xx} ${yy} `;
+      const windowDetail=item.item
+        ?`Median of ${item.sampleCount} completed gaps · latest 5 maximum`
+        :`Trailing 7 days · ${accidentCountInWindow(events,completedAt-168*3600000,completedAt)} accidents`;
+      const detail=`${s.name} · ${s.format(s.value(item))}\n${chartTimestamp(observation.endEvent?.datetime??observation.datetime)}\n${windowDetail}`;
+      svg+=trendPoint(xx,yy,s.color,detail,`<circle r="2.5" fill="${s.color}"/>`);
+    });
+    svg+=`<path d="${path}" fill="none" stroke="${s.color}" stroke-width="2.5" stroke-dasharray="${s.dash}"/>`;
+    const last=s.items.at(-1);
+    ends.push({...s,x:x(last.item?.completedAt??last.completedAt),y:s.y(s.value(last)),v:s.value(last)});
+  }
   if(open)ends.push({name:'Current open gap',color:'#8e3f2d',x:x(now.getTime()),y:gy(open.minutes),v:open.minutes,format:compactDuration,current:true});
   const labelPositions=resolveMedianLabelPositions(ends.map((e,i)=>({metric:i,y:e.y})),T+12,H-B-12,28);
   ends.forEach((e,i)=>{
@@ -137,7 +168,10 @@ function renderAccidentTrend(events,now) {
   });
   const ticks=rates.length?`<text x="${W-8}" y="${T+plotH/2}" transform="rotate(90 ${W-8} ${T+plotH/2})" text-anchor="middle" class="chart-axis-title">Accidents / 24h · lower is better</text><line x1="${plotRight}" x2="${plotRight}" y1="${T}" y2="${T+plotH}" class="chart-axis"/>`:'';
   const legend=series.map(s=>`<span><svg width="28" height="14" aria-hidden="true"><path d="M1 7H27" stroke="${s.color}" stroke-width="2.5" stroke-dasharray="${s.dash}"/><circle cx="14" cy="7" r="3" fill="${s.color}"/></svg>${s.name}</span>`).join('');
-  if(open){const xx=x(now.getTime()),yy=gy(open.minutes),size=4,label=compactDuration(open.minutes);svg+=`<g class="trend-open-accident" role="img" aria-label="Current open gap ${label}"><title>Current open gap ${label}</title><path d="M${xx} ${yy-size} L${xx+size} ${yy} L${xx} ${yy+size} L${xx-size} ${yy} Z" fill="#fffef9" stroke="#8e3f2d" stroke-width="2"/></g>`;}
-  $('trend-plot').innerHTML=`<div class="trend-legend">${legend}${open?'<span><svg width="28" height="14" viewBox="0 0 28 14" aria-hidden="true"><path d="M14 2 L19 7 L14 12 L9 7 Z" fill="#fffef9" stroke="#8e3f2d" stroke-width="2"/></svg>Current open gap</span>':''}</div><svg class="trend-svg" viewBox="0 0 ${W} ${H}" data-plot-right="${plotRight}" role="img" aria-label="Wee accident gap duration on the left axis and accidents per 24 hours on the right axis">${svg}${ticks}</svg>`;
+  if(open){
+    const detail=`Current open gap · ${compactDuration(open.minutes)}\nAs of ${chartTimestamp(open.datetime)}\nLast wee accident: ${chartTimestamp(open.event.datetime)}`;
+    svg+=trendPoint(x(now.getTime()),gy(open.minutes),'#8e3f2d',detail,'<path d="M0 -4 L4 0 L0 4 L-4 0 Z" fill="#fffef9" stroke="#8e3f2d" stroke-width="2"/>','trend-open-accident');
+  }
+  $('trend-plot').innerHTML=`<div class="trend-legend">${legend}${open?'<span><svg width="28" height="14" viewBox="0 0 28 14" aria-hidden="true"><path d="M14 2 L19 7 L14 12 L9 7 Z" fill="#fffef9" stroke="#8e3f2d" stroke-width="2"/></svg>Current open gap</span>':''}</div><svg class="trend-svg" viewBox="0 0 ${W} ${H}" data-plot-right="${plotRight}" role="group" aria-label="Wee accident gap duration on the left axis and accidents per 24 hours on the right axis">${svg}${ticks}</svg>`;
 }
 function connectTrends(){const buttons=[...document.querySelectorAll('[data-trend]')];const select=i=>{trendView=buttons[i].dataset.trend;renderTrends();};buttons.forEach((b,i)=>{b.addEventListener('click',()=>select(i));b.addEventListener('keydown',e=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;e.preventDefault();const next=e.key==='Home'?0:e.key==='End'?buttons.length-1:(i+(e.key==='ArrowRight'?1:buttons.length-1))%buttons.length;select(next);buttons[next].focus();});});$('detailed-timing').addEventListener('toggle',()=>{if($('detailed-timing').open)renderTimingChart(activeEvents());});}

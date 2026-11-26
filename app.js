@@ -101,11 +101,13 @@ function accidentRateWindowAvailable(events,now,windowHours) {
 function accidentRate(events,now,windowHours) {
   const end=now.getTime(),start=end-windowHours*3600000;
   if (!accidentRateWindowAvailable(events,now,windowHours)) return null;
-  const count=events.filter(event=>{
+  return accidentCountInWindow(events,start,end)/(windowHours/24);
+}
+function accidentCountInWindow(events,start,end) {
+  return events.filter(event=>{
     const time=Date.parse(event.datetime);
     return isActiveEvent(event)&&event.demo!==true&&accident(event)&&Number.isFinite(time)&&time>=start&&time<=end;
   }).length;
-  return count/(windowHours/24);
 }
 const formatWeight = value => `${Number(value).toLocaleString('en-GB',{maximumFractionDigits:2})} kg`;
 const formatWeightRate = value => `${value >= 0 ? '+' : '-'}${Math.abs(value).toFixed(2)} kg/week`;
@@ -487,7 +489,10 @@ function trailingMedianObservations(series,calendarDays=null,observationCount=nu
       const day=new Date(item.completedAt);
       day.setHours(0,0,0,0);day.setDate(day.getDate()-calendarDays+1);cutoff=day.getTime();
     }
-    if(observationCount!==null)return {item,median:median(series.slice(Math.max(0,index-observationCount+1),index+1).map(candidate=>candidate.minutes))};
+    if(observationCount!==null){
+      const sample=series.slice(Math.max(0,index-observationCount+1),index+1);
+      return {item,median:median(sample.map(candidate=>candidate.minutes)),sampleCount:sample.length};
+    }
     while(first<index&&series[first].completedAt<cutoff)first++;
     return {item,median:median(series.slice(first,index+1).map(candidate=>candidate.minutes))};
   });
@@ -574,12 +579,26 @@ function renderWeightChart(records) {
   const dates=[...new Set([0,Math.floor((records.length-1)/2),records.length-1])];
   const xLabels=dates.map(index=>`<text class="weight-axis-label" x="${x(index)}" y="${H-12}" text-anchor="middle">${dateLabel(dateOf(records[index]))}</text>`).join('');
   const points=records.map((event,index)=>{
-    const date=dateOf(event),value=formatWeight(event.weightKg),fullDate=new Date(`${date}T12:00`).toLocaleDateString('en-GB',{day:'numeric',month:'long',year:'numeric'}),label=`Bella's weight, ${fullDate}: ${value.replace(' kg','')} kilograms`,detailText=`${fullDate} · ${value}`;
-    return `<g class="weight-point" transform="translate(${x(index)} ${y(event.weightKg)})" tabindex="0" role="button" aria-label="${escapeHTML(label)}" data-point-detail="${escapeHTML(detailText)}"><title>${escapeHTML(label)}</title><circle class="weight-hit-area" r="10"/><circle class="weight-point-dot" r="4"/></g>`;
+    const date=chartDate(event.datetime),value=formatWeight(event.weightKg);
+    const change=index?event.weightKg-records[index-1].weightKg:null;
+    const detail=`Weight · ${value}\n${date}${change===null?'':`\nChange since previous weighing: ${change>0?'+':change<0?'−':''}${formatWeight(Math.abs(change))}`}`;
+    return `<g class="weight-point" transform="translate(${x(index)} ${y(event.weightKg)})" ${chartPointAttributes(detail,'#2e503b',`Bella's weight, ${date}: ${value.replace(' kg','')} kilograms. ${detail.replaceAll('\n','. ')}`)}><circle class="weight-hit-area" r="10"/><circle class="weight-point-dot" r="4"/></g>`;
   });
   const line=records.length>1?`<path class="weight-line" d="${records.map((event,index)=>`${index?'L':'M'} ${x(index)} ${y(event.weightKg)}`).join(' ')}"/>`:'';
   target.innerHTML=`<svg class="weight-svg" viewBox="0 0 ${W} ${H}" role="group" aria-label="Bella's weight trend, kilograms by weighing date"><g>${grid}<line class="weight-axis" x1="${left}" x2="${left}" y1="${top}" y2="${top+plotH}"/><line class="weight-axis" x1="${left}" x2="${W-right}" y1="${top+plotH}" y2="${top+plotH}"/><text class="weight-axis-title" x="14" y="${top+plotH/2}" text-anchor="middle" transform="rotate(-90 14 ${top+plotH/2})">Weight (kg)</text>${xLabels}${line}${points.join('')}</g></svg>`;
   if(detail)detail.textContent='Hover over, tap or focus a point to inspect that weighing.';
+}
+
+function chartDate(datetime) {
+  return new Date(datetime.slice(0,10)+'T12:00').toLocaleDateString('en-GB',{day:'numeric',month:'long',year:'numeric'});
+}
+
+function chartTimestamp(datetime) {
+  return chartDate(datetime)+' at '+datetime.slice(11,16);
+}
+
+function chartPointAttributes(detail,color,label=detail.replaceAll('\n','. ')) {
+  return `tabindex="0" role="button" aria-label="${escapeHTML(label)}" data-point-detail="${escapeHTML(detail)}" data-point-color="${color}"`;
 }
 
 const CHART_SERIES = {
@@ -763,7 +782,7 @@ function renderTimingChart(events,now=new Date(),carouselOrdered=false) {
   for (const row of series) {
     if(row.metric==='accident-rate')continue;
     const ordered=timingView==='ordered'?[...row.items].sort((a,b)=>a.minutes-b.minutes||a.completedAt-b.completedAt):row.items;
-    const positioned=ordered.map((item,index)=>({item,x:timingView==='ordered'?x(percentileRank(index,ordered.length)):x(item.completedAt),y:y(item.minutes)}));
+    const positioned=ordered.map((item,index)=>({item,rank:percentileRank(index,ordered.length),x:timingView==='ordered'?x(percentileRank(index,ordered.length)):x(item.completedAt),y:y(item.minutes)}));
     const seriesClass=chartSeriesClass(row.metric);
     const overallMedian=medianPositions.get(row.metric);
     if (overallMedian) {
@@ -788,7 +807,10 @@ function renderTimingChart(events,now=new Date(),carouselOrdered=false) {
     for (const point of positioned) {
       const label=chartPointLabel(point.item), plain=label.replaceAll('\n','. '),symbol=CHART_SERIES[row.metric].symbol;
       const accidentCue=point.item.accident&&row.metric!=='wee-accident'?'<g class="chart-accident-cue" aria-hidden="true"><circle cx="6" cy="-6" r="3.5"/><text x="6" y="-4.2" text-anchor="middle">!</text></g>':'';
-      chartParts.push(`<g class="chart-point ${seriesClass}" transform="translate(${point.x} ${point.y})" tabindex="0" role="button" aria-label="${escapeHTML(plain)}" data-metric="${row.metric}" data-accident="${point.item.accident}" data-point-detail="${escapeHTML(plain)}"><title>${escapeHTML(label)}</title><circle class="chart-hit-area" r="10"/>${chartMarker(symbol,0,0,4)}${accidentCue}</g>`);
+      const {item,rank}=point;
+      const detail=carouselOrdered?`${CHART_SERIES[row.metric].label} · ${compactDuration(item.minutes)}\nPercentile: ${Number(rank.toFixed(1))}%\nStart: ${chartTimestamp(item.startEvent.datetime)}\nEnd: ${chartTimestamp(item.endEvent.datetime)}\n${item.accident?'Ended in an inside accident':'No accident at end'}`:plain;
+      const color=carouselOrdered?(row.metric==='wee'?'#c89925':'#866044'):'';
+      chartParts.push(`<g class="chart-point ${seriesClass}" transform="translate(${point.x} ${point.y})" tabindex="0" role="button" aria-label="${escapeHTML(detail.replaceAll('\n','. '))}" data-metric="${row.metric}" data-accident="${item.accident}" data-point-detail="${escapeHTML(detail)}" data-point-color="${color}">${carouselOrdered?'':`<title>${escapeHTML(label)}</title>`}<circle class="chart-hit-area" r="10"/>${chartMarker(symbol,0,0,4)}${accidentCue}</g>`);
     }
   }
   if(rateEnabled&&rateItems.length){
@@ -931,8 +953,119 @@ async function importJSON(file) {
   finally {$('import-file').value = '';}
 }
 
+function connectChartTooltips() {
+  const plots=['trend-plot','timing-chart-plot','weight-chart-plot'].map($);
+  const pointSelector='[data-point-detail]';
+  const tooltip=document.createElement('div'),ring=document.createElement('div');
+  tooltip.className='chart-tooltip';
+  ring.className='chart-tooltip-ring';
+  for(const element of [tooltip,ring]){
+    element.hidden=true;
+    element.setAttribute('aria-hidden','true');
+    document.body.append(element);
+  }
+  let selected=null,mode=null,pointerType='mouse',svgCache=null;
+
+  function anchor(point,matrix=point.ownerSVGElement.getScreenCTM()){
+    const transform=point.transform?.baseVal;
+    if(matrix&&transform?.numberOfItems){
+      const {e,f}=transform.getItem(0).matrix;
+      return new DOMPoint(e,f).matrixTransform(matrix);
+    }
+    const rect=point.getBoundingClientRect();
+    return {x:rect.left+rect.width/2,y:rect.top+rect.height/2};
+  }
+
+  function hide(){
+    selected=null;mode=null;
+    tooltip.hidden=ring.hidden=true;
+  }
+
+  function position(){
+    if(!selected?.isConnected||!selected.getClientRects().length){hide();return;}
+    const {x,y}=anchor(selected),viewport=window.visualViewport;
+    const left=viewport?.offsetLeft??0,top=viewport?.offsetTop??0;
+    const width=viewport?.width??innerWidth,height=viewport?.height??innerHeight;
+    if(x<left||x>left+width||y<top||y>top+height){tooltip.hidden=ring.hidden=true;return;}
+    tooltip.hidden=ring.hidden=false;
+    tooltip.style.maxWidth=Math.min(280,width-16)+'px';
+    const box=tooltip.getBoundingClientRect();
+    const clamp=(value,min,max)=>Math.max(min,Math.min(max,value));
+    tooltip.style.left=clamp(x-box.width/2,left+8,left+width-box.width-8)+'px';
+    tooltip.style.top=clamp(y-box.height-14>=top+8?y-box.height-14:y+14,top+8,top+height-box.height-8)+'px';
+    ring.style.left=x+'px';
+    ring.style.top=y+'px';
+  }
+
+  function show(point,source){
+    if(!point){hide();return;}
+    if(point===selected&&source===mode&&!tooltip.hidden)return;
+    selected=point;mode=source;
+    const [title,...lines]=point.dataset.pointDetail.split('\n');
+    const heading=document.createElement('strong');
+    heading.textContent=title;
+    tooltip.replaceChildren(heading,document.createTextNode(lines.length?'\n'+lines.join('\n'):''));
+    const color=point.dataset.pointColor||'var(--green)';
+    tooltip.style.setProperty('--point-color',color);
+    ring.style.setProperty('--point-color',color);
+    position();
+  }
+
+  function nearest(event,radius){
+    const svg=event.target.closest?.('svg.trend-svg,svg.timing-svg,svg.weight-svg');
+    if(!svg)return null;
+    if(svgCache?.svg!==svg)svgCache={svg,points:[...svg.querySelectorAll(pointSelector)]};
+    const matrix=svg.getScreenCTM();
+    let closest=null,limit=radius*radius;
+    for(const point of svgCache.points){
+      if(!point.transform?.baseVal.numberOfItems)continue;
+      const {x,y}=anchor(point,matrix),distance=(x-event.clientX)**2+(y-event.clientY)**2;
+      if(distance<limit){closest=point;limit=distance;}
+    }
+    return closest||event.target.closest(pointSelector);
+  }
+
+  document.addEventListener('pointerdown',event=>{pointerType=event.pointerType;},{passive:true});
+  document.addEventListener('pointermove',event=>{
+    if(event.pointerType!=='mouse'||mode==='tap')return;
+    const point=nearest(event,12);
+    if(point||mode==='hover')show(point,'hover');
+  },{passive:true});
+  document.addEventListener('pointerout',event=>{if(mode==='hover'&&!event.relatedTarget)hide();});
+  document.addEventListener('click',event=>{
+    if(event.detail===0&&event.target.closest(pointSelector)){show(event.target.closest(pointSelector),'focus');return;}
+    if((event.pointerType||pointerType)!=='mouse'){show(nearest(event,24),'tap');return;}
+    if(mode==='tap')hide();
+  });
+  document.addEventListener('focusin',event=>{
+    const point=event.target.closest(pointSelector);
+    if(point?.matches(':focus-visible'))show(point,'focus');
+    else if(mode==='focus')hide();
+  });
+  document.addEventListener('focusout',()=>{if(mode==='focus')hide();});
+  document.addEventListener('keydown',event=>{
+    if(event.key==='Escape'){hide();return;}
+    if((event.key==='Enter'||event.key===' ')&&event.target.matches(pointSelector)){
+      event.preventDefault();
+      show(event.target,'focus');
+    }
+  });
+  window.addEventListener('scroll',()=>{if(mode==='hover')hide();else if(selected)position();},{capture:true,passive:true});
+  window.addEventListener('resize',()=>{if(selected)position();},{passive:true});
+  new MutationObserver(()=>{
+    if(!selected||selected.isConnected)return;
+    const oldSvg=selected.ownerSVGElement,plot=plots.find(element=>element.querySelector('svg[aria-label]')?.getAttribute('aria-label')===oldSvg.getAttribute('aria-label'));
+    const replacement=mode==='tap'&&plot&&!plot.closest('[hidden]')&&[...plot.querySelectorAll(pointSelector)].find(point=>
+      point.dataset.pointDetail===selected.dataset.pointDetail||
+      (point.classList.contains('trend-open-accident')&&selected.classList.contains('trend-open-accident')));
+    if(replacement)show(replacement,'tap');
+    else hide();
+  }).observe($('trend-panel').closest('main'),{childList:true,subtree:true});
+}
+
 function connectEvents() {
   connectTrends();
+  connectChartTooltips();
   try {const savedWindow = localStorage.getItem(WINDOW_KEY); if (['7','14','30','all'].includes(savedWindow)) activeWindow = savedWindow;} catch {}
   // Recalculate the default from the current diary on every load. In-session
   // selector changes still take effect until the next load.
@@ -960,14 +1093,6 @@ function connectEvents() {
     if (input.checked) timingMetrics.add(input.dataset.chartFilter);else timingMetrics.delete(input.dataset.chartFilter);
     renderTimingChart(activeEvents());
   });
-  $('timing-chart-plot').addEventListener('click',event=>{const point=event.target.closest('[data-point-detail]');if(point)$('timing-point-detail').textContent=point.dataset.pointDetail;});
-  $('timing-chart-plot').addEventListener('focusin',event=>{const point=event.target.closest('[data-point-detail]');if(point)$('timing-point-detail').textContent=point.dataset.pointDetail;});
-  $('timing-chart-plot').addEventListener('mouseover',event=>{const point=event.target.closest('[data-point-detail]');if(point)$('timing-point-detail').textContent=point.dataset.pointDetail;});
-  $('timing-chart-plot').addEventListener('keydown',event=>{if((event.key==='Enter'||event.key===' ')&&event.target.matches('[data-point-detail]')){event.preventDefault();$('timing-point-detail').textContent=event.target.dataset.pointDetail;}});
-  $('weight-chart-plot').addEventListener('click',event=>{const point=event.target.closest('[data-point-detail]');if(point)$('weight-point-detail').textContent=point.dataset.pointDetail;});
-  $('weight-chart-plot').addEventListener('focusin',event=>{const point=event.target.closest('[data-point-detail]');if(point)$('weight-point-detail').textContent=point.dataset.pointDetail;});
-  $('weight-chart-plot').addEventListener('mouseover',event=>{const point=event.target.closest('[data-point-detail]');if(point)$('weight-point-detail').textContent=point.dataset.pointDetail;});
-  $('weight-chart-plot').addEventListener('keydown',event=>{if((event.key==='Enter'||event.key===' ')&&event.target.matches('[data-point-detail]')){event.preventDefault();$('weight-point-detail').textContent=event.target.dataset.pointDetail;}});
   $('more-menu').addEventListener('click',event => {if (event.target.closest('button') && !event.target.closest('#cloud-account')) setTimeout(() => {$('more-menu').open = false;},0);});
   document.querySelectorAll('[data-add]').forEach(button => button.addEventListener('click',() => quickAdd(button.dataset.add,button.dataset.location || 'outside')));
   $('aggregate').addEventListener('click',event => {const bucket = event.target.closest('[data-bucket-label]'); if (bucket) notify(bucket.dataset.bucketLabel);});

@@ -241,3 +241,7 @@ header .header-tools{grid-column:2;grid-row:1}
 @media (max-width: 767px), (pointer: coarse) {
   #editor :is(input, select, textarea) {font-size:16px}
 }
+.chart-tooltip,.chart-tooltip-ring{position:fixed;z-index:12;pointer-events:none}
+.chart-tooltip{width:max-content;padding:8px 10px;border:1px solid var(--line);border-inline-start:3px solid var(--point-color);border-radius:7px;background:#fffef9;color:var(--ink);box-shadow:0 3px 12px #20302522;font:12px/1.45 system-ui,sans-serif;white-space:pre-line;overflow-wrap:anywhere}
+.chart-tooltip-ring{width:16px;height:16px;border:1.5px solid var(--point-color);border-radius:50%;opacity:.8;transform:translate(-50%,-50%)}
+svg.trend-svg [data-point-detail]{cursor:pointer}
